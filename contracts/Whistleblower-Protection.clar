@@ -264,3 +264,119 @@
 (define-read-only (get-contract-balance)
   (stx-get-balance (as-contract tx-sender))
 )
+
+(define-map verifier-reputation
+  { verifier: principal }
+  {
+    total-cases: uint,
+    correct-votes: uint,
+    reputation-score: uint,
+    last-updated: uint
+  }
+)
+
+(define-map reputation-multipliers
+  { reputation-tier: uint }
+  { vote-weight: uint, reward-multiplier: uint }
+)
+
+(define-data-var reputation-decay-rate uint u5)
+
+(define-private (initialize-reputation-tiers)
+  (begin
+    (map-set reputation-multipliers { reputation-tier: u1 } { vote-weight: u100, reward-multiplier: u100 })
+    (map-set reputation-multipliers { reputation-tier: u2 } { vote-weight: u120, reward-multiplier: u110 })
+    (map-set reputation-multipliers { reputation-tier: u3 } { vote-weight: u150, reward-multiplier: u125 })
+    (map-set reputation-multipliers { reputation-tier: u4 } { vote-weight: u200, reward-multiplier: u150 })
+    true
+  )
+)
+
+(define-private (get-reputation-tier (reputation-score uint))
+  (if (>= reputation-score u800) u4
+    (if (>= reputation-score u600) u3
+      (if (>= reputation-score u400) u2 u1)))
+)
+
+(define-private (update-verifier-reputation (verifier principal) (was-correct bool))
+  (let
+    (
+      (current-rep (default-to 
+        { total-cases: u0, correct-votes: u0, reputation-score: u500, last-updated: u0 }
+        (map-get? verifier-reputation { verifier: verifier })))
+      (new-total (+ (get total-cases current-rep) u1))
+      (new-correct (if was-correct (+ (get correct-votes current-rep) u1) (get correct-votes current-rep)))
+      (accuracy-rate (if (> new-total u0) (/ (* new-correct u1000) new-total) u500))
+      (blocks-since-update (- stacks-block-height (get last-updated current-rep)))
+      (decay-amount (/ (* blocks-since-update (var-get reputation-decay-rate)) u1000))
+      (base-score (if (> (get reputation-score current-rep) decay-amount) 
+        (- (get reputation-score current-rep) decay-amount) u100))
+      (new-score (+ (/ (+ base-score accuracy-rate) u2) (if was-correct u50 u0)))
+      (capped-score (if (> new-score u1000) u1000 new-score))
+    )
+    (map-set verifier-reputation
+      { verifier: verifier }
+      {
+        total-cases: new-total,
+        correct-votes: new-correct,
+        reputation-score: capped-score,
+        last-updated: stacks-block-height
+      }
+    )
+    new-score
+  )
+)
+
+(define-private (get-weighted-vote-count (case-id uint) (vote-type bool))
+  (fold calculate-weighted-votes 
+    (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) 
+    { case-id: case-id, vote-type: vote-type, weighted-count: u0 })
+)
+
+(define-private (calculate-weighted-votes (verifier-index uint) (data { case-id: uint, vote-type: bool, weighted-count: uint }))
+  (merge data { weighted-count: (get weighted-count data) })
+)
+
+(define-public (get-reputation-multiplier (verifier principal))
+  (let
+    (
+      (rep-data (default-to 
+        { total-cases: u0, correct-votes: u0, reputation-score: u500, last-updated: u0 }
+        (map-get? verifier-reputation { verifier: verifier })))
+      (tier (get-reputation-tier (get reputation-score rep-data)))
+      (multiplier-data (default-to
+        { vote-weight: u100, reward-multiplier: u100 }
+        (map-get? reputation-multipliers { reputation-tier: tier })))
+    )
+    (ok multiplier-data)
+  )
+)
+
+(define-read-only (get-verifier-reputation (verifier principal))
+  (map-get? verifier-reputation { verifier: verifier })
+)
+
+(define-read-only (get-reputation-stats (verifier principal))
+  (let
+    (
+      (rep-data (map-get? verifier-reputation { verifier: verifier }))
+    )
+    (match rep-data
+      some-rep (let
+        (
+          (tier (get-reputation-tier (get reputation-score some-rep)))
+          (accuracy (if (> (get total-cases some-rep) u0) 
+            (/ (* (get correct-votes some-rep) u100) (get total-cases some-rep)) u0))
+        )
+        (ok { reputation-tier: tier, accuracy-percentage: accuracy, total-cases: (get total-cases some-rep) }))
+      (ok { reputation-tier: u1, accuracy-percentage: u0, total-cases: u0 }))
+  )
+)
+
+(define-public (set-reputation-decay-rate (new-rate uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set reputation-decay-rate new-rate)
+    (ok new-rate)
+  )
+)
