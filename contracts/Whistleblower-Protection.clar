@@ -380,3 +380,88 @@
     (ok new-rate)
   )
 )
+
+(define-map case-timeline
+  { case-id: uint, event-index: uint }
+  {
+    event-type: (string-ascii 20),
+    actor: (optional principal),
+    timestamp: uint,
+    details: (string-ascii 50)
+  }
+)
+
+(define-map case-event-count
+  { case-id: uint }
+  { count: uint }
+)
+
+(define-private (record-timeline-event (case-id uint) (event-type (string-ascii 20)) (actor (optional principal)) (details (string-ascii 50)))
+  (let
+    (
+      (current-count (default-to u0 (get count (map-get? case-event-count { case-id: case-id }))))
+      (new-count (+ current-count u1))
+    )
+    (map-set case-timeline
+      { case-id: case-id, event-index: new-count }
+      {
+        event-type: event-type,
+        actor: actor,
+        timestamp: stacks-block-height,
+        details: details
+      }
+    )
+    (map-set case-event-count { case-id: case-id } { count: new-count })
+    new-count
+  )
+)
+
+(define-private (enhanced-submit-case (submitter-hash (buff 32)) (evidence-hash (buff 32)) (reward-amount uint))
+  (let
+    (
+      (case-id (var-get next-case-id))
+      (result (submit-case submitter-hash evidence-hash reward-amount))
+    )
+    (record-timeline-event case-id "case-submitted" none "whistleblower-case")
+    result
+  )
+)
+
+(define-private (enhanced-verify-case (case-id uint) (vote bool))
+  (let
+    (
+      (result (verify-case case-id vote))
+      (vote-details (if vote "vote-approve" "vote-reject"))
+    )
+    (record-timeline-event case-id "verification" (some tx-sender) vote-details)
+    result
+  )
+)
+
+(define-private (enhanced-resolve-case (case-id uint))
+  (let
+    (
+      (result (resolve-case case-id))
+    )
+    (match result
+      success-status (begin (record-timeline-event case-id "case-resolved" none success-status) result)
+      error-value result)
+  )
+)
+
+(define-read-only (get-case-timeline (case-id uint))
+  (let
+    (
+      (event-count (default-to u0 (get count (map-get? case-event-count { case-id: case-id }))))
+    )
+    (fold get-timeline-events (list u1 u2 u3 u4 u5 u6 u7 u8 u9 u10) { case-id: case-id, events: (list), max-count: event-count })
+  )
+)
+
+(define-private (get-timeline-events (index uint) (data { case-id: uint, events: (list 10 { event-type: (string-ascii 20), timestamp: uint, details: (string-ascii 50) }), max-count: uint }))
+  (if (<= index (get max-count data))
+    (match (map-get? case-timeline { case-id: (get case-id data), event-index: index })
+      event-data (merge data { events: (unwrap-panic (as-max-len? (append (get events data) { event-type: (get event-type event-data), timestamp: (get timestamp event-data), details: (get details event-data) }) u10)) })
+      data)
+    data)
+)
