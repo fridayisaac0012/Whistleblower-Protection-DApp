@@ -12,6 +12,12 @@
 (define-data-var min-stake-amount uint u1000000)
 (define-data-var verification-threshold uint u3)
 
+(define-constant err-insufficient-reputation (err u107))
+(define-constant err-already-escalated (err u108))
+(define-constant err-escalation-not-found (err u109))
+(define-constant min-escalation-reputation u750)
+(define-constant escalation-stake-multiplier u3)
+
 (define-map cases
   { case-id: uint }
   {
@@ -464,4 +470,70 @@
       event-data (merge data { events: (unwrap-panic (as-max-len? (append (get events data) { event-type: (get event-type event-data), timestamp: (get timestamp event-data), details: (get details event-data) }) u10)) })
       data)
     data)
+)
+
+(define-map case-escalations
+  { case-id: uint }
+  {
+    escalated-by: principal,
+    escalation-time: uint,
+    escalation-stake: uint,
+    escalation-reason: (string-ascii 100)
+  }
+)
+
+(define-private (can-escalate-case (verifier principal))
+  (let
+    (
+      (rep-data (map-get? verifier-reputation { verifier: verifier }))
+    )
+    (match rep-data
+      some-data (>= (get reputation-score some-data) min-escalation-reputation)
+      false)
+  )
+)
+
+(define-public (escalate-case (case-id uint) (reason (string-ascii 100)))
+  (let
+    (
+      (case-data (unwrap! (map-get? cases { case-id: case-id }) err-not-found))
+      (escalation-stake (* (var-get min-stake-amount) escalation-stake-multiplier))
+    )
+    (asserts! (is-eq (get status case-data) "pending") err-invalid-status)
+    (asserts! (can-escalate-case tx-sender) err-insufficient-reputation)
+    (asserts! (is-none (map-get? case-escalations { case-id: case-id })) err-already-escalated)
+    (try! (stx-transfer? escalation-stake tx-sender (as-contract tx-sender)))
+    (map-set case-escalations
+      { case-id: case-id }
+      {
+        escalated-by: tx-sender,
+        escalation-time: stacks-block-height,
+        escalation-stake: escalation-stake,
+        escalation-reason: reason
+      }
+    )
+    (let
+      (
+        (updated-case (merge case-data { 
+          status: "escalated",
+          resolved-at: (some stacks-block-height)
+        }))
+      )
+      (map-set cases { case-id: case-id } updated-case)
+      (record-timeline-event case-id "case-escalated" (some tx-sender) "emergency")
+      (ok "escalated")
+    )
+  )
+)
+
+(define-read-only (get-case-escalation (case-id uint))
+  (map-get? case-escalations { case-id: case-id })
+)
+
+(define-read-only (get-escalation-requirements)
+  (ok { 
+    min-reputation: min-escalation-reputation,
+    stake-multiplier: escalation-stake-multiplier,
+    base-stake: (var-get min-stake-amount)
+  })
 )
