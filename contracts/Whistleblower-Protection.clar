@@ -537,3 +537,85 @@
     base-stake: (var-get min-stake-amount)
   })
 )
+
+(define-constant err-case-expired (err u110))
+(define-data-var default-deadline-blocks uint u1440)
+
+(define-map case-deadlines
+  { case-id: uint }
+  { deadline-block: uint }
+)
+
+(define-public (submit-case-with-deadline (submitter-hash (buff 32)) (evidence-hash (buff 32)) (reward-amount uint))
+  (let
+    (
+      (case-id (var-get next-case-id))
+      (deadline-block (+ stacks-block-height (var-get default-deadline-blocks)))
+    )
+    (try! (stx-transfer? reward-amount tx-sender (as-contract tx-sender)))
+    (map-set cases
+      { case-id: case-id }
+      {
+        submitter-hash: submitter-hash,
+        evidence-hash: evidence-hash,
+        reward-amount: reward-amount,
+        status: "pending",
+        verification-count: u0,
+        created-at: stacks-block-height,
+        resolved-at: none
+      }
+    )
+    (map-set case-rewards
+      { case-id: case-id }
+      { total-pool: reward-amount, submitter-reward: (/ (* reward-amount u70) u100), verifier-rewards: (/ (* reward-amount u30) u100), claimed: false }
+    )
+    (map-set case-deadlines { case-id: case-id } { deadline-block: deadline-block })
+    (var-set next-case-id (+ case-id u1))
+    (var-set total-reward-pool (+ (var-get total-reward-pool) reward-amount))
+    (ok case-id)
+  )
+)
+
+(define-private (is-case-expired (case-id uint))
+  (match (map-get? case-deadlines { case-id: case-id })
+    deadline-data (> stacks-block-height (get deadline-block deadline-data))
+    false)
+)
+
+(define-public (expire-case (case-id uint))
+  (let
+    (
+      (case-data (unwrap! (map-get? cases { case-id: case-id }) err-not-found))
+      (reward-amount (get reward-amount case-data))
+    )
+    (asserts! (is-eq (get status case-data) "pending") err-invalid-status)
+    (asserts! (is-case-expired case-id) err-invalid-status)
+    (map-set cases { case-id: case-id } (merge case-data { status: "expired", resolved-at: (some stacks-block-height) }))
+    (try! (as-contract (stx-transfer? reward-amount tx-sender contract-owner)))
+    (ok "expired")
+  )
+)
+
+(define-public (set-deadline-blocks (new-deadline uint))
+  (begin
+    (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+    (var-set default-deadline-blocks new-deadline)
+    (ok new-deadline)
+  )
+)
+
+(define-read-only (get-case-deadline (case-id uint))
+  (map-get? case-deadlines { case-id: case-id })
+)
+
+(define-read-only (get-blocks-until-deadline (case-id uint))
+  (match (map-get? case-deadlines { case-id: case-id })
+    deadline-data (if (> (get deadline-block deadline-data) stacks-block-height)
+      (ok (- (get deadline-block deadline-data) stacks-block-height))
+      (ok u0))
+    err-not-found)
+)
+
+(define-read-only (check-if-expired (case-id uint))
+  (ok (is-case-expired case-id))
+)
