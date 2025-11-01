@@ -18,6 +18,10 @@
 (define-constant min-escalation-reputation u750)
 (define-constant escalation-stake-multiplier u3)
 
+(define-constant err-comment-too-long (err u111))
+(define-constant err-invalid-commenter (err u112))
+(define-constant max-comment-length u200)
+
 (define-map cases
   { case-id: uint }
   {
@@ -618,4 +622,69 @@
 
 (define-read-only (check-if-expired (case-id uint))
   (ok (is-case-expired case-id))
+)
+
+
+(define-map case-comments
+  { case-id: uint, comment-index: uint }
+  {
+    commenter-hash: (buff 32),
+    comment-hash: (buff 32),
+    timestamp: uint,
+    comment-type: (string-ascii 20)
+  }
+)
+
+(define-map case-comment-count
+  { case-id: uint }
+  { count: uint }
+)
+
+(define-public (add-case-comment (case-id uint) (commenter-hash (buff 32)) (comment-hash (buff 32)) (comment-type (string-ascii 20)))
+  (let
+    (
+      (case-data (unwrap! (map-get? cases { case-id: case-id }) err-not-found))
+      (current-count (default-to u0 (get count (map-get? case-comment-count { case-id: case-id }))))
+      (new-count (+ current-count u1))
+    )
+    (asserts! (is-eq (get status case-data) "pending") err-invalid-status)
+    (map-set case-comments
+      { case-id: case-id, comment-index: new-count }
+      {
+        commenter-hash: commenter-hash,
+        comment-hash: comment-hash,
+        timestamp: stacks-block-height,
+        comment-type: comment-type
+      }
+    )
+    (map-set case-comment-count { case-id: case-id } { count: new-count })
+    (ok new-count)
+  )
+)
+
+(define-public (verify-comment-ownership (case-id uint) (comment-index uint) (commenter-secret (buff 32)))
+  (let
+    (
+      (comment-data (unwrap! (map-get? case-comments { case-id: case-id, comment-index: comment-index }) err-not-found))
+      (provided-hash (sha256 commenter-secret))
+    )
+    (ok (is-eq (get commenter-hash comment-data) provided-hash))
+  )
+)
+
+(define-read-only (get-case-comment (case-id uint) (comment-index uint))
+  (map-get? case-comments { case-id: case-id, comment-index: comment-index })
+)
+
+(define-read-only (get-case-comment-count (case-id uint))
+  (ok (default-to u0 (get count (map-get? case-comment-count { case-id: case-id }))))
+)
+
+(define-read-only (get-all-case-comments (case-id uint))
+  (let
+    (
+      (comment-count (default-to u0 (get count (map-get? case-comment-count { case-id: case-id }))))
+    )
+    (ok { case-id: case-id, total-comments: comment-count })
+  )
 )
